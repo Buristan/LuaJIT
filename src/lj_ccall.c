@@ -350,7 +350,7 @@
       nfpr = CCALL_NARG_FPR;  /* Prevent reordering. */ \
     } \
   } else {  /* Try to pass argument in GPRs. */ \
-    if (!LJ_TARGET_OSX && (d->info & CTF_ALIGN) > CTALIGN_PTR) \
+    if (!LJ_TARGET_OSX && !rp && ccall_natural_alignment(cts, d) > CTALIGN_PTR) \
       ngpr = (ngpr + 1u) & ~1u;  /* Align to regpair. */ \
     if (ngpr + n <= maxgpr) { \
       dp = &cc->gpr[ngpr]; \
@@ -779,6 +779,30 @@ noth:  /* Not a homogeneous float/double aggregate. */
 
 #if LJ_TARGET_ARM64
 
+/* Natural alignment of structure. */
+static CTInfo ccall_natural_alignment(CTState *cts, CType *ct)
+{
+  CTInfo align = 0;
+  CTSize sz;
+  if (ct->sib) {
+    while (ct->sib) {
+      CTInfo falign;
+      ct = ctype_get(cts, ct->sib);
+      if (ctype_isfield(ct->info)) {
+	falign = ct->info & CTF_ALIGN;
+	align = falign > align ? falign : align;
+      } else if (ctype_isxattrib(ct->info, CTA_SUBTYPE)) {
+	CType *sct = ctype_rawchild(cts, ct);
+	falign = lj_ctype_info(cts, ctype_typeid(cts, sct), &sz) & CTF_ALIGN;
+	align = falign > align ? falign : align;
+      }
+    }
+  } else  {
+    align = lj_ctype_info(cts, ctype_typeid(cts, ct), &sz) & CTF_ALIGN;
+  }
+  return (align <= CTALIGN_PTR ? CTALIGN_PTR : CTALIGN(4));
+}
+
 /* Classify a struct based on its fields. */
 static unsigned int ccall_classify_struct(CTState *cts, CType *ct)
 {
@@ -1054,8 +1078,12 @@ static int ccall_set_args(lua_State *L, CTState *cts, CType *ct,
 
     /* Otherwise pass argument on stack. */
     if (CCALL_ALIGN_STACKARG) {  /* Align argument on stack. */
+#if LJ_TARGET_ARM64 && !LJ_TARGET_OSX
+      MSize align = (1u << ctype_align(ccall_natural_alignment(cts, d))) - 1;
+#else
       MSize align = (1u << ctype_align(d->info)) - 1;
-      if (rp || (CCALL_PACK_STACKARG && isva && align < CTSIZE_PTR-1))
+#endif
+      if (rp || (CCALL_PACK_STACKARG && align < CTSIZE_PTR-1))
 	align = CTSIZE_PTR-1;
       nsp = (nsp + align) & ~align;
     }
